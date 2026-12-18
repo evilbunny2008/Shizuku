@@ -13,10 +13,12 @@ import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.asFlow
 import androidx.work.*
 import java.io.EOFException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +45,7 @@ import moe.shizuku.manager.utils.ShizukuStateMachine
 class AdbStartWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         try {
+            Log.i(TAG, "ADB start attempt ${runAttemptCount + 1}")
             updateNotification(
                 applicationContext,
                 WorkerState.RUNNING
@@ -116,6 +119,16 @@ class AdbStartWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     }
                 }
 
+                // Already on (an earlier attempt, or on early at boot): adbd may have announced its port over mDNS
+                // before Wi-Fi was up, and is not announcing it again. Turning it off then on restarts adbd's TLS
+                // server, which announces it again. Done before the observer is registered, which would take the
+                // 0 for a refused network. (Moto g37, Android 16, 2026-12-18: four boot attempts timed out in mDNS
+                // discovery until wireless debugging was toggled by hand; found within 1 s after that.)
+                if (Settings.Global.getInt(cr, "adb_wifi_enabled", 0) == 1) {
+                    Log.i(TAG, "Wireless debugging already on: restarting it so its port is announced again")
+                    Settings.Global.putInt(cr, "adb_wifi_enabled", 0)
+                    delay(1_500)
+                }
                 Settings.Global.putInt(cr, "adb_wifi_enabled", 1)
                 cr.registerContentObserver(Settings.Global.getUriFor("adb_wifi_enabled"), false, observer)
                 startDiscoveryWithTimeout()
@@ -134,8 +147,10 @@ class AdbStartWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(ShizukuReceiverStarter.NOTIFICATION_ID)
 
+            Log.i(TAG, "ADB start attempt ${runAttemptCount + 1} succeeded on port $port")
             return Result.success()
         } catch (e: CancellationException) {
+            Log.w(TAG, "ADB start attempt ${runAttemptCount + 1} cancelled (stop reason ${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) stopReason else -1})")
             val state = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 WorkerState.AWAITING_RETRY
             } else {
@@ -149,6 +164,9 @@ class AdbStartWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
             throw e
         } catch (e: Exception) {
+            // Logged whatever the kind: the "ignored" ones below only skip the error notification, and were
+            // otherwise invisible when a start on boot kept failing.
+            Log.w(TAG, "ADB start attempt ${runAttemptCount + 1} failed", e)
             val ignored = listOf(
                 EOFException::class,
                 SecurityException::class,
@@ -210,6 +228,8 @@ class AdbStartWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
             val request = OneTimeWorkRequestBuilder<AdbStartWorker>()
                 .setConstraints(constraints)
+                // Default is exponential from 30 s up to 5 h: a few failures at boot left Shizuku down for hours.
+                .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
                 .build()
 
             WorkManager.getInstance(context).enqueueUniqueWork(
@@ -218,6 +238,7 @@ class AdbStartWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 request
             )
         }
+        private const val TAG = "AdbStartWorker"
         const val CHANNEL_ID = "AdbStartWorker"
         const val NOTIFICATION_ID = 1448
     }

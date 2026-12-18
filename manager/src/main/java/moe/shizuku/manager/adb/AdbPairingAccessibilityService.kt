@@ -2,6 +2,7 @@ package moe.shizuku.manager.adb
 
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
@@ -33,7 +34,8 @@ class AdbPairingAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         
-        if (!(EnvironmentUtils.isTelevision() && EnvironmentUtils.isTlsSupported())) {
+        // Wireless debugging pairing exists from Android 11, on TVs (TV Settings) and phones (Settings) alike.
+        if (!EnvironmentUtils.isTlsSupported()) {
             Toast.makeText(this, getString(R.string.toast_accessibility_tv_only), Toast.LENGTH_SHORT).show()
             disableSelf()
             return
@@ -60,20 +62,25 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         if (event == null) return
         if (port != null && password != null) return
 
-        if ((event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT) == 0) return
-        val text = event.source?.text ?: return
+        // TV Settings fills the pairing screen's texts in after it opens (a text change); the phone Settings
+        // dialog opens with them already set (a window change only). Read every text of the window either way.
+        val stateChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        val textChange = (event.contentChangeTypes and AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT) != 0
+        if (!stateChange && !textChange) return
+        val texts = mutableListOf<CharSequence>()
+        event.source?.let { collectTexts(it, texts) }
+        rootInActiveWindow?.let { collectTexts(it, texts) }
 
-        val ipPortRegex = Regex("""(?:\d{1,3}\.){3}\d{1,3}:(\d{2,5})""")
-        val passwordRegex = Regex("""\d{6}""")
-
-        ipPortRegex.matchEntire(text)
-            ?.groupValues
-            ?.get(1)
-            ?.toIntOrNull()
-            ?.let { port = it }
-        passwordRegex.matchEntire(text)
-            ?.value
-            ?.let { password = it }
+        for (text in texts) {
+            ipPortRegex.matchEntire(text)
+                ?.groupValues
+                ?.get(1)
+                ?.toIntOrNull()
+                ?.let { port = it }
+            passwordRegex.matchEntire(text)
+                ?.value
+                ?.let { password = it }
+        }
 
         if (port != null && password != null) {
             val port = port!!
@@ -116,7 +123,18 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun collectTexts(node: AccessibilityNodeInfo, out: MutableList<CharSequence>, depth: Int = 0) {
+        if (depth > 30) return
+        node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
+        for (i in 0 until node.childCount) node.getChild(i)?.let { collectTexts(it, out, depth + 1) }
+    }
+
     override fun onInterrupt() {}
+
+    private companion object {
+        val ipPortRegex = Regex("""(?:\d{1,3}\.){3}\d{1,3}:(\d{2,5})""")
+        val passwordRegex = Regex("""\d{6}""")
+    }
 
     override fun onUnbind(intent: Intent?): Boolean {
         handler.removeCallbacksAndMessages(null)

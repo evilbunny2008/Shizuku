@@ -1,6 +1,7 @@
 package moe.shizuku.manager.utils
 
 import android.content.Context
+import android.net.Uri
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -147,28 +148,51 @@ object UpdateHelper {
             return
         }
 
+        install(downloaded)
+    }
+
+    /**
+     * Installs a Shizuku APK the user picked (a build of this fork, say), renamed and re-signed like a downloaded
+     * update, so a stealth copy can be updated without a GitHub release.
+     */
+    suspend fun installFromFile(uri: Uri) {
         val apk =
-            downloaded.run {
-                val pm = appContext.packageManager
-                val apkPackageName = pm.getPackageArchiveInfo(
-                    this.path, 0
-                )?.packageName
-                if (app.packageName != apkPackageName) {
-                    try {
-                        android.util.Log.d("UpdateHelper", "Changing package name from $apkPackageName to ${app.packageName}")
-                        changePackageName(app.packageName)
-                    } catch (e: Exception) {
-                        Toast
-                            .makeText(
-                                appContext,
-                                appContext.getString(R.string.update_failed),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        return@update
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = File(appContext.cacheDir, "local-update.apk")
+                    appContext.contentResolver.openInputStream(uri)!!.use { input ->
+                        file.outputStream().use { input.copyTo(it) }
                     }
-                } else {
-                    this
+                    file
+                }.getOrNull()
+            }
+        if (apk == null) {
+            toast(R.string.update_file_unreadable)
+            return
+        }
+        install(apk)
+    }
+
+    /** Renames [downloaded] to this app's package (stealth copy) when needed, then installs it. */
+    private suspend fun install(downloaded: File) {
+        val apkPackageName =
+            appContext.packageManager.getPackageArchiveInfo(downloaded.path, 0)?.packageName
+        if (apkPackageName == null || !apkPackageName.startsWith(BASE_PACKAGE)) {
+            toast(R.string.update_not_shizuku)
+            return
+        }
+        val apk =
+            if (app.packageName != apkPackageName) {
+                try {
+                    android.util.Log.d("UpdateHelper", "Changing package name from $apkPackageName to ${app.packageName}")
+                    withContext(Dispatchers.IO) { downloaded.changePackageName(app.packageName) }
+                } catch (e: Exception) {
+                    android.util.Log.w("UpdateHelper", "Changing package name failed", e)
+                    toast(R.string.update_failed)
+                    return
                 }
+            } else {
+                downloaded
             }
         appContext.installPackage(apk) { isSuccess, _ ->
             val toastMsg =
@@ -178,9 +202,16 @@ object UpdateHelper {
         }
     }
 
+    private fun toast(message: Int) =
+        Toast.makeText(appContext, appContext.getString(message), Toast.LENGTH_SHORT).show()
+
+    private const val BASE_PACKAGE = "moe.shizuku.privileged.api"
+    /** This fork's releases (not upstream's: a stealth copy would otherwise update to upstream's builds). */
+    private const val RELEASES_URL = "https://api.github.com/repos/evilbunny2008/Shizuku/releases"
+
     private suspend fun fetchLatestRelease(): Release =
         withContext(Dispatchers.IO) {
-            val url = "https://api.github.com/repos/thedjchi/Shizuku/releases"
+            val url = RELEASES_URL
             val request = Request.Builder().url(url).build()
             val response = client.newCall(request).execute()
             val body = response.body.string()

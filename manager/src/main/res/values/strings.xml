@@ -216,6 +216,9 @@
     <string name="update_download_failed">Failed to download update</string>
     <string name="update_success">Update successful</string>
     <string name="update_failed">Update failed</string>
+    <string name="update_from_file">Update from APK file</string>
+    <string name="update_file_unreadable">Unable to read that file</string>
+    <string name="update_not_shizuku">That file is not a Shizuku APK</string>
 
     <!-- Toast -->
     <string name="toast_no_email_app">No email app found</string>

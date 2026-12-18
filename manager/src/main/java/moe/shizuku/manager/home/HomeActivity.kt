@@ -11,6 +11,7 @@ import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
@@ -43,6 +44,12 @@ import rikka.recyclerview.fixEdgeEffect
 import rikka.shizuku.Shizuku
 
 abstract class HomeActivity : AppBarActivity() {
+
+    /** APK picked for [UpdateHelper.installFromFile]. */
+    private val pickUpdateApk =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) lifecycleScope.launch { UpdateHelper.installFromFile(uri) }
+        }
 
     private val homeModel: HomeViewModel by viewModels()
     private val appsModel: AppsViewModel by viewModels()
@@ -194,6 +201,11 @@ abstract class HomeActivity : AppBarActivity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         return when (item.itemId) {
+            R.id.action_update_from_file -> {
+                // Some file pickers list APKs as plain binary files.
+                pickUpdateApk.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
+                true
+            }
             R.id.action_about -> {
                 val binding = AboutDialogBinding.inflate(LayoutInflater.from(this), null, false)
                 binding.sourceCode.movementMethod = LinkMovementMethod.getInstance()
